@@ -30,6 +30,23 @@ unsigned long lastUpdate = 0;
 bool armed = false;
 
 // ================================
+// Ultrasonic sensor configuration
+// ================================
+
+constexpr int TRIG = 5;
+constexpr int ECHO = 18;
+constexpr unsigned long MEASUREMENT_INTERVAL_MS = 70;
+constexpr unsigned long RUMBLE_DURATION_MS = 250;
+constexpr unsigned long RUMBLE_INTERVAL_MS = 350;
+constexpr unsigned long ECHO_TIMEOUT_MS = 30000UL;
+constexpr double SOUND_SPEED = 0.034;
+constexpr double TOO_CLOSE_DISTANCE_CM = 8.0;
+
+unsigned long lastMeasurement = 0;
+unsigned long lastRumble = 0;
+unsigned long lastLEDChangeToRed = 0;
+
+// ================================
 // Motor control
 // ================================
 
@@ -160,6 +177,59 @@ void processController(ControllerPtr ctl) {
     drive(leftSpeed, rightSpeed);
 }
 
+void processUltrasonicSensor(ControllerPtr ctl) {
+    unsigned long now = millis();
+
+    // recommended interval between measurement is 60 ms.
+    if (now - lastMeasurement < MEASUREMENT_INTERVAL_MS) {    
+        return;
+    }
+
+    lastMeasurement = now;
+
+    // read the distance from the ultrasonic sensor,
+    // then vibrate the controller.
+    digitalWrite(TRIG, LOW);
+    delayMicroseconds(2);
+    digitalWrite(TRIG, HIGH);
+    delayMicroseconds(10);
+    digitalWrite(TRIG, LOW);
+
+    // Reads the echoPin, returns the sound wave travel time in microseconds
+    long duration = pulseIn(ECHO, HIGH, ECHO_TIMEOUT_MS);
+
+    // handle missing echoes
+    if (duration == 0) {
+        Serial.println("No echo received");
+        return;
+    }
+
+    // Calculate distance
+    double distanceCm = duration * SOUND_SPEED / 2.0;
+    Serial.printf("Distance: %.2f cm\n", distanceCm);
+
+    if (distanceCm < TOO_CLOSE_DISTANCE_CM) {
+        if (lastRumble == 0 || (now - lastRumble) > RUMBLE_INTERVAL_MS) {
+            ctl->setColorLED(255, 0, 0);
+            lastLEDChangeToRed = now;
+            
+            ctl->playDualRumble(
+                0 /* delayedStartMs */,
+                RUMBLE_DURATION_MS,
+                0x80 /* weakMagnitude */,
+                0x40 /* strongMagnitude */
+            );
+
+            lastRumble = now;
+            return;
+        }
+    }
+
+    if ((now - lastLEDChangeToRed) > RUMBLE_DURATION_MS) {
+        ctl->setColorLED(0, 0, 255);
+    }
+}
+
 // ================================
 // Arduino setup
 // ================================
@@ -190,6 +260,11 @@ void setup() {
     BP32.forgetBluetoothKeys();
 
     Console.println("Robot ready");
+    
+    // Configure ultrasonic sensor
+    pinMode(TRIG, OUTPUT);
+    pinMode(ECHO, INPUT);
+    digitalWrite(TRIG, LOW);
 }
 
 // ================================
@@ -206,6 +281,7 @@ void loop() {
             if (myController->isGamepad()) {
                 lastUpdate = millis();
                 processController(myController);
+                processUltrasonicSensor(myController);
             } else {
                 stopMotors();
                 armed = false;
